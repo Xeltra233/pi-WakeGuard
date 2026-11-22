@@ -1,6 +1,6 @@
 {
   "name": "pi-wakeguard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pi extension: watchdog for the model API. Parks model requests during a provider/network outage and hands control back to native retry once a probe proves the endpoint is back.",
   "type": "module",
   "main": "src/index.ts",

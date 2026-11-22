@@ -101,6 +101,18 @@ export default function wakeGuardHost(pi: ExtensionAPI): void {
     process.stderr.write(`WAKE_TEST configured-interval ${intervalMs}\n`);
     process.stderr.write(`WAKE_TEST configured-url ${probeUrl}\n`);
 
+    // Bare `/wakeguard` without a verb must switch the mode both ways: the
+    // first call enables (and probes once), the second disables again.
+    if (process.env.WAKEGUARD_TEST_TOGGLE === "1") {
+      const seen = notifies.length;
+      await run("wakeguard", "");
+      process.stderr.write(`WAKE_TEST toggle-on ${notifies.slice(seen).join(" | ")}\n`);
+      // Let the enable-time probe land before toggling the other way.
+      await new Promise((done) => setTimeout(done, 400));
+      await run("wakeguard", "");
+      process.stderr.write(`WAKE_TEST toggle-off ${notifies.slice(seen).join(" | ")}\n`);
+    }
+
     const pvpMode = process.env.WAKEGUARD_TEST_PVP;
     if (pvpMode) await run("pvp", pvpMode);
     if (process.env.WAKEGUARD_TEST_AUTOSTART !== "0") await run("wakeguard", "on");

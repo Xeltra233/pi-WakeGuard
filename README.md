@@ -4,7 +4,7 @@ Pi 的模型接口看门狗扩展。接口不可达时它把 PVP 的下一次重
 
 与 [pi-unlimited-pvp](https://github.com/Xeltra233/pi-unlimited-pvp) 通过一个同步事件总线频道配合；未安装 PVP 时也能独立工作（只观测失败并探测，不阻塞回合）。
 
-- 包名：`pi-wakeguard`（版本 `0.1.0`），`type: module`，扩展入口 `./src/index.ts`
+- 包名：`pi-wakeguard`（版本 `0.1.1`），`type: module`，扩展入口 `./src/index.ts`
 - 宿主：`@earendil-works/pi-coding-agent`（开发依赖 1.3.0；`peerDependencies` 为 `*`）
 - 许可：MIT
 
@@ -16,7 +16,7 @@ Pi 的模型接口看门狗扩展。接口不可达时它把 PVP 的下一次重
 
 - 不建 timer，不发任何探测流量；
 - 不接管 PVP 的重试（事件总线频道上不写入 `wait`），PVP 按原逻辑运行；
-- 只有用户显式执行 `/wakeguard on` 才启用，并且**立即探测一次**。
+- 直接输入 **`/wakeguard`** 就是模式切换：`off` → `on`（**立即探测一次**），启用中 → `off`（拆 gate、回到静默）；也可以显式写 `/wakeguard on` / `/wakeguard off`。
 
 ---
 
@@ -24,20 +24,20 @@ Pi 的模型接口看门狗扩展。接口不可达时它把 PVP 的下一次重
 
 | 状态 | 含义 |
 | :--- | :--- |
-| `off` | 默认态，完全静默。加载后的初值；`/wakeguard off` 之后；`session_shutdown` / `dispose` 之后 |
+| `off` | 默认态，完全静默。加载后的初值；`/wakeguard` 切换关闭；`/wakeguard off` 之后；`session_shutdown` / `dispose` 之后 |
 | `sleeping` | 已启用但无 timer、无停泊请求，监听仍在 |
 | `probing` | 已启用且持有 gate：可能是在途探测，**也包括两次探测之间按 interval 等待的时段**；按 interval 链式排下一次 |
 
 进入 `sleeping` 的路径：
 
-- `/wakeguard on` 时拿不到探针 URL（例如还没选模型、也没设 `/wakeguard url`）；
+- 开启时拿不到探针 URL（例如还没选模型、也没设 `/wakeguard url`）；
 - 探测判定 `reachable`，恢复后清 timer 并把所有停泊请求 `resolve(true)` 一次；
 - 一次成功回合（`turn_end` 且 `stopReason` 非 `error`/`aborted`）；
 - 取消类事件（用户 abort、模型切换、会切换/分叉）取消 gate 后停在 `sleeping`，不自动复活。
 
-进入 `probing` 的路径：`/wakeguard on`（立即探测一次）；失败被判定为 outage 或 unknown 后。
+进入 `probing` 的路径：`/wakeguard` 切换开启或 `/wakeguard on`（立即探测一次）；失败被判定为 outage 或 unknown 后。
 
-回到 `off` 的路径：`/wakeguard off`（停泊请求各自 `resolve(false)`、中止在途探测、清 timer 与状态栏）；`session_shutdown`。
+回到 `off` 的路径：`/wakeguard` 切换关闭或 `/wakeguard off`（停泊请求各自 `resolve(false)`、中止在途探测、清 timer 与状态栏）；`session_shutdown`。
 
 同一会话中接口再次故障会开新的 gate 重新接管。
 
@@ -107,8 +107,10 @@ pi uninstall /path/to/pi-wakeGuard           # remove 的别名
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `/wakeguard`、`/wakeguard status` | 打印状态块：state / url（含来源 derived·explicit·none）/ interval / timeout / 停泊数 / 最近一次失败类别 / 最近一次探测结果 |
-| `/wakeguard on` | 启用并立即探测一次；已启用时只报告当前状态，不重复探测、不重启周期 |
+| `/wakeguard` | **直接切换模式**：`off` → `on`（立即探测一次）；启用中 → `off`（拆 gate、清 timer 与状态栏，不会自动复活） |
+| `/wakeguard on` | 显式启用并立即探测一次；已启用时只报告当前状态，不重复探测、不重启周期 |
+| `/wakeguard toggle` | 与裸 `/wakeguard` 完全等价，便于脚本显式书写 |
+| `/wakeguard status` | 打印状态块：state / url（含来源 derived·explicit·none）/ interval / timeout / 停泊数 / 最近一次失败类别 / 最近一次探测结果 |
 | `/wakeguard off` | 取消所有停泊请求（各自 `resolve(false)`）、中止在途探测、清 timer 与状态栏，回到 `off`；不会自动复活 |
 | `/wakeguard check` | 主动探测一次，不改变启用状态；`off` 时也可用 |
 | `/wakeguard url <url\|auto>` | 指定探针 URL；`auto` 表示按当前模型的 `baseUrl` 推导 |
@@ -166,7 +168,7 @@ PVP 在每次原生重试前同步 `emit` 一个请求对象，看门狗在监�
 
 | 项 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| 加载状态 | `off` | 必须 `/wakeguard on` |
+| 加载状态 | `off` | 必须 `/wakeguard`（或 `/wakeguard on`） |
 | 探测间隔 | `600000`ms（10 分钟） | `/wakeguard interval` 可改，下限 1000ms |
 | 探测超时 | `8000`ms | 覆盖连接与响应体 |
 | 探测方式 | 无凭据 `GET <baseUrl>/models` | 由模型 `baseUrl` 推导 |
@@ -180,7 +182,7 @@ PVP 在每次原生重试前同步 `emit` 一个请求对象，看门狗在监�
 | 命令 | 结果 |
 | :--- | :--- |
 | `npm run typecheck` / `npm run build`（CLI 无关） | `tsc --noEmit` 与 `tsc` 均退出码 0（`EXIT_TYPECHECK=0` / `EXIT_BUILD=0`） |
-| `npm test`（`node test/pi-cli-wakeguard.mjs`，spawn 开发 CLI **1.3.0** + 真实 `pi-unlimited-pvp`） | `EXIT_TEST=0`，`PASS real Pi CLI + real PVP`。五场景退出码与计数：`C-loaded-off` exit 0 / probes 0 / chats 1；`A-recover` exit 0 / probes 2 / chats 2（关站→恢复→仅一次原生重试）；`B-off-while-parked` exit 1（供应商失败，未重试）/ probes 1 / chats 1；`D-structured-401` exit 0 / probes 1 / chats 2（JSON 401 不 park，PVP 自行重试成功）；`E-structured-503-json` exit 0 / probes 1 / chats 2（JSON 5xx 同属供应商错误，不 park） |
+| `npm test`（`node test/pi-cli-wakeguard.mjs`，spawn 开发 CLI **1.3.0** + 真实 `pi-unlimited-pvp`） | `EXIT_TEST=0`，`PASS real Pi CLI + real PVP`。六场景退出码与计数：`C-loaded-off` exit 0 / probes 0 / chats 1；`A-recover` exit 0 / probes 2 / chats 2（关站→恢复→仅一次原生重试）；`B-off-while-parked` exit 1（供应商失败，未重试）/ probes 1 / chats 1；`D-structured-401` exit 0 / probes 1 / chats 2（JSON 401 不 park，PVP 自行重试成功）；`E-structured-503-json` exit 0 / probes 1 / chats 2（JSON 5xx 同属供应商错误，不 park）；`F-bare-toggle` exit 0 / probes 1 / chats 1（裸 `/wakeguard` 开→探测一次→再关，后续回合不被 park） |
 | 独立冻结 RPC 矩阵 `node smoke.mjs`（CLI **1.3.0**，harness md5 冻结，最终版独立复跑一次） | exit=0，`VERDICT total=70 pass=70 fail=0`：真实 reload ack 与命令重载、模型切换后旧 prompt 不 replay（`replays=0`）、有界计数 2 次成功后 PVP 自动 OFF 且清状态、取消/abort 后 `parked=0`、恢复后仅一次原生重试、静默窗口内 probe/chat 均为 0。这是本仓库联动行为的整体通过结论 |
 | 独立 RPC 周期测量（真实 Pi RPC + 真实 PVP） | `FINAL pass=true`：A 段关站→恢复→仅一次重试→`sleeping`，随后 2600ms 内额外探测 0；同会话第二次关站再次接管；B 段加载态 off，探针 0、发送 19 次请求 |
 | `pi -e . --help`（全局 CLI **1.4.0**） | 退出码 0，自注册 flag 出现在帮助里；`pi -e <pvp> -e <wg> --help` 退出码 0（不以此断言 flag 数量）。 |

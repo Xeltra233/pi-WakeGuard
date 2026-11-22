@@ -53,7 +53,7 @@ export type {
 } from "./probe.js";
 
 const USAGE =
-  "usage — /wakeguard [on|off|status|check|url <url|auto>|interval <10m>] (loaded off; /wakeguard on probes immediately)";
+  "usage — /wakeguard [on|off|toggle|status|check|url <url|auto>|interval <10m>] (loaded off; bare /wakeguard toggles on/off — on probes immediately)";
 
 /**
  * Pi WakeGuard.
@@ -64,7 +64,8 @@ const USAGE =
  * again. Provider-side failures (auth, rate limit, bad model) never park: they
  * go straight back to Pi's native retry loop.
  *
- * Loading is inert — no probe, no timer, no traffic — until `/wakeguard on`.
+ * Loading is inert — no probe, no timer, no traffic — until the user toggles it
+ * on with a bare `/wakeguard` (or the explicit `/wakeguard on`).
  * Coordination with pi-unlimited-pvp is a single synchronous EventBus
  * contract; this extension never wraps PVP's retry hook.
  */
@@ -123,21 +124,34 @@ export default function wakeGuardExtension(pi: ExtensionAPI): void {
 
   pi.registerCommand("wakeguard", {
     description:
-      "Sleep until the model API answers again: /wakeguard [on|off|status|check|url <url|auto>|interval <10m>]",
+      "Sleep until the model API answers again: /wakeguard toggles on/off; also [on|off|toggle|status|check|url <url|auto>|interval <10m>]",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       controller.bindUi(ctx.ui);
       const [verb, ...rest] = args.trim().split(/\s+/).filter(Boolean);
       const argument = rest.join(" ");
-      switch ((verb ?? "status").toLowerCase()) {
-        case "on": {
-          if (!controller.enable()) {
-            ctx.ui.notify(
-              `wakeguard: already ${controller.currentState} — interval ${controller.status().intervalMs}ms`,
-              "info",
-            );
+      // Bare `/wakeguard` is the mode switch; `status` stays available by name.
+      const command = (verb ?? "toggle").toLowerCase();
+      switch (command) {
+        case "on":
+        case "toggle": {
+          if (controller.isEnabled) {
+            // Explicit `on` is idempotent: report, never re-probe or restart the
+            // cycle. The toggle's other half is `off`.
+            if (command === "on") {
+              ctx.ui.notify(
+                `wakeguard: already ${controller.currentState} — interval ${controller.status().intervalMs}ms`,
+                "info",
+              );
+            } else {
+              controller.disable("toggled off");
+            }
             return;
           }
-          ctx.ui.notify("wakeguard: on - probing now, then every interval while down", "info");
+          // enable() already reported the no-probe-URL case, so only a real
+          // start needs the follow-up notice.
+          if (controller.enable()) {
+            ctx.ui.notify("wakeguard: on - probing now, then every interval while down", "info");
+          }
           return;
         }
         case "off":

@@ -122,7 +122,7 @@ async function startEndpoint(options = {}) {
   return { server, state, port: server.address().port };
 }
 
-async function runScenario(name, { healthy, pvpMode, autostart, offAfterMs, restoreAfterChat, endpointOptions = {} }) {
+async function runScenario(name, { healthy, pvpMode, autostart, toggle, offAfterMs, restoreAfterChat, endpointOptions = {} }) {
   const work = await mkdtemp(join(tmpdir(), `wakeguard-cli-${name}-`));
   const endpoint = await startEndpoint(endpointOptions);
   const url = `http://127.0.0.1:${endpoint.port}/v1`;
@@ -144,6 +144,7 @@ async function runScenario(name, { healthy, pvpMode, autostart, offAfterMs, rest
     WAKEGUARD_TEST_PVP: pvpMode ? "on" : "",
     WAKEGUARD_TEST_AUTOSTART: autostart ? "1" : "0",
     WAKEGUARD_TEST_OFF_AFTER_MS: offAfterMs ? String(offAfterMs) : "",
+    WAKEGUARD_TEST_TOGGLE: toggle ? "1" : "",
   };
   const child = spawn(
     process.execPath,
@@ -276,6 +277,13 @@ results.push(
   }),
 );
 
+// F: a bare `/wakeguard` (no verb) must toggle the mode. It enables and probes
+// once; the very same command disables again, so the prompt that follows runs
+// unwatched - the parked-retry machinery must never engage.
+results.push(
+  await runScenario("F-bare-toggle", { healthy: true, pvpMode: true, autostart: false, toggle: true }),
+);
+
 const loadedOff = results[0];
 assert.equal(loadedOff.probes, 0, "loading the extension must not send probe traffic");
 assert.equal(loadedOff.chats, 1, "exactly the prompt's own request");
@@ -329,6 +337,17 @@ assert.doesNotMatch(
   /provider unreachable; parking/,
   "a JSON 503 body must never park the request",
 );
+
+const toggled = results[5];
+assert.equal(toggled.timedOut, false, "the bare toggle run must finish, never parked");
+assert.equal(toggled.code, 0, "a toggled-off watchdog must not change the turn's outcome");
+assert.equal(toggled.chats, 1, "exactly the prompt's own request: no replay after the toggle");
+// The bare toggle enabled once (one probe) and then turned itself off, so the
+// prompt that follows runs with the watchdog silent.
+assert.equal(toggled.probes, 1, `bare /wakeguard must probe exactly once while on (probes=${toggled.probes})`);
+assert.match(toggled.stderr, /WAKE_TEST toggle-on wakeguard: enabled; probing/);
+assert.match(toggled.stderr, /WAKE_TEST toggle-off .*wakeguard off \(toggled off\)/);
+assert.doesNotMatch(toggled.stderr, /provider unreachable; parking/, "a toggled-off watchdog must never park");
 
 await record(`PASS real Pi CLI + real PVP: ${JSON.stringify(results.map((r) => ({ scenario: r.scenario, code: r.code, probes: r.probes, chats: r.chats })))}`);
 console.log("PASS real Pi CLI + real PVP");
