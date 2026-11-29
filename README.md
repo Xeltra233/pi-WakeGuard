@@ -4,8 +4,8 @@ Pi 的模型接口看门狗扩展。接口不可达时它把 PVP 的下一次重
 
 与 [pi-unlimited-pvp](https://github.com/Xeltra233/pi-unlimited-pvp) 通过一个同步事件总线频道配合；未安装 PVP 时也能独立工作（只观测失败并探测，不阻塞回合）。
 
-- 包名：`pi-wakeguard`（版本 `0.1.1`），`type: module`，扩展入口 `./src/index.ts`
-- 宿主：`@earendil-works/pi-coding-agent`（开发依赖 1.3.0；`peerDependencies` 为 `*`）
+- 包名：`pi-wakeguard`（版本 `0.1.2`），`type: module`，扩展入口 `./src/index.ts`
+- 宿主：`@earendil-works/pi-coding-agent`（开发依赖 1.7.0；`peerDependencies` 为 `*`）；Pi 1.7.0 要求 Node.js >=22.19.0
 - 许可：MIT
 
 ---
@@ -175,7 +175,21 @@ PVP 在每次原生重试前同步 `emit` 一个请求对象，看门狗在监�
 
 ---
 
-## 已验证（仅本仓库实际跑过的）
+## Pi 1.7.0 兼容性
+
+本次核对的 [npm `latest`](https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest) 为 **1.7.0**。Pi 从 1.6.1 起也为 HTTP 4xx/5xx 触发 `after_provider_response`；0.1.2 修复由此暴露的分类问题：即使已经收到状态码，仍读取错误正文中的 JSON 证据，避免响应头缺失或误标 `Content-Type` 时把供应商错误误判为断网。正文中的状态码必须与实际记录一致；HTML 网关故障、流连接中断仍按故障处理。
+
+`npm test` 先构建，再运行分类边界用例和真实 Pi CLI 的八个场景：加载静默、故障恢复、停泊时关闭、JSON 401、JSON 503、裸命令切换、误标 Content-Type 的 JSON 503、缺失 Content-Type 的 JSON 401。恢复后的静默窗口在 **CLI 进程仍存活时**观察，不以进程退出后的零流量冒充定时器清理证据。
+
+联动验收使用开发依赖中的真实 **PVP 0.2.5**，固定到提交 [`9dfdd58`](https://github.com/Xeltra233/pi-unlimited-pvp/commit/9dfdd58c5e9390354d8b3d760d23e406df0fc2e3)，不再要求相邻目录存在另一个仓库。HTTP 服务和配置目录均为测试隔离资源，不使用真实供应商凭据。
+
+本轮实际运行环境为 Windows / Node.js 26.13.1 / Pi 1.7.0：`npm test` 退出码 **0**（TypeScript 构建、**11** 个分类用例、**8** 个真实 CLI 场景通过）；`node test/cadence-probe-cli.mjs --probes 3 --interval-ms 1000` 退出码 **0**，探测间隔为 1020ms / 1012ms，成功后回到 `sleeping` 并完成清理。停泊期间关闭的 CLI 按预期退出 1，只发送原请求、不重试；这是取消成功，不是验收失败。
+
+本轮未复跑旧版本矩阵、10 分钟完整周期、真实外部供应商或交互 TUI 视觉验收；不据此声明这些范围已通过。
+
+---
+
+## 历史验证记录（非本轮复跑）
 
 环境：win32，本地受控 HTTP fixture，`PI_OFFLINE=1` 与独立 `PI_CODING_AGENT_DIR`，不使用真实凭据。**版本来源分开写**：行为验收（五场景、独立矩阵）由 harness 读取开发依赖 `@earendil-works/pi-coding-agent@1.3.0` 的 `package.json` 并 spawn 同一份 `dist/bundle/cli.js`，故实际 CLI 为 **1.3.0**；全局 CLI **1.4.0** 只用于 `--help` 与安装/卸载命令 smoke，不能把两者混为同一个版本号。
 
@@ -195,11 +209,11 @@ PVP 在每次原生重试前同步 `emit` 一个请求对象，看门狗在监�
 ## 本地开发
 
 ```bash
-npm install
+npm ci                   # 按锁文件安装 pi 1.7.0 与固定 PVP 验收依赖
 npm run typecheck        # tsc --noEmit
 npm run build            # tsc，输出 dist/
-npm test                 # node test/pi-cli-wakeguard.mjs
-node test/cadence-probe-cli.mjs   # 10m 默认节律脚本
+npm test                 # 构建 + 分类边界回归 + 真实 CLI 联动验收
+node test/cadence-probe-cli.mjs --probes 3 --interval-ms 1000  # 缩短节律验收
 ```
 
 `package.json` 的 `files` 为 `src` / `dist` / `README.md`，`pi.extensions` 指向 `./src/index.ts`。

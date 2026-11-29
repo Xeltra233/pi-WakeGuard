@@ -214,12 +214,11 @@ export interface FailureEnvelope {
 /**
  * Read HTTP evidence out of a provider error message.
  *
- * Built-in providers do not report a failed response through
- * `after_provider_response`; the only trace left is the message Pi formats as
- * `<status>: <body>` (or `<label> (<status>): <body>`). When the body is a JSON
- * envelope the API itself answered — auth, quota or an upstream 503 — which is
- * a provider-level failure, not an unreachable endpoint. An HTML body on the
- * same status is a gateway page and stays an outage signal.
+ * Pi formats HTTP failures as `<status>: <body>` (or `<label> (<status>):
+ * <body>`). Since Pi 1.6.1, built-in providers also emit error response
+ * metadata through `after_provider_response`. Keep the body as independent
+ * evidence when Content-Type is missing or mislabeled: a JSON envelope proves
+ * the API answered, whereas an HTML gateway page remains an outage signal.
  */
 export function parseFailureEnvelope(message: string): FailureEnvelope {
   const match = STATUS_LEADING.exec(message) ?? STATUS_PARENTHESIZED.exec(message);
@@ -250,11 +249,12 @@ export function classifyFailure(input: FailureInput): FailureKind {
   const message = input.errorMessage ?? "";
   const contentType = (input.contentType ?? "").toLowerCase();
   const recorded = typeof input.status === "number" && input.status > 0;
-  const envelope = recorded ? { structured: false } : parseFailureEnvelope(message);
+  const envelope = parseFailureEnvelope(message);
 
   const status = recorded ? input.status : envelope.status;
   const hasResponse = typeof status === "number" && status > 0;
-  const structured = (recorded && contentType.includes("json")) || envelope.structured;
+  const structured =
+    (recorded && contentType.includes("json")) || (envelope.structured && envelope.status === status);
 
   // Structured answer wins outright: the API is reachable and the request
   // itself was rejected. Retrying natively is PVP's job, never the watchdog's.

@@ -1,15 +1,15 @@
 /**
  * Real Pi CLI acceptance for pi-wakeguard with the REAL pi-unlimited-pvp loaded.
  *
- * Three scenarios, one controlled local HTTP endpoint (no mocks of Pi):
+ * Eight scenarios, one controlled local HTTP endpoint (no mocks of Pi):
  *   A outage  -> PVP gate parks -> probe sees down -> endpoint restored -> probe
  *     sees up -> exactly ONE native retry -> FIXTURE_OK -> sleeping, and then no
  *     further probe for a full interval.
  *   B outage -> watchdog turned off while parked -> request cancelled, no retry.
  *   C loaded off -> zero probe traffic (only the prompt's own request).
- *   D structured API error (401 JSON) -> NOT parked, zero probes, PVP retries
- *   E structured 5xx JSON with no recognisable wording -> NOT parked (envelope evidence)
- *     natively and the retry succeeds.
+ *   D/E JSON 401/503 -> NOT parked, no probes beyond enable, PVP retries.
+ *   F bare toggle -> enables once, then disables before the prompt.
+ *   G/H JSON errors with mislabeled/missing Content-Type -> still NOT parked.
  *
  * usage: node test/pi-cli-wakeguard.mjs [--interval 2s] [--cli path-to-cli]
  */
@@ -74,11 +74,12 @@ async function startEndpoint(options = {}) {
       state.chats += 1;
       state.log.push({ at: stamp(), path, healthy: state.healthy, chatFailuresLeft: state.chatFailuresLeft });
       if (state.chatFailuresLeft > 0) {
-        // A structured provider error: JSON body + JSON content type, exactly what
-        // a real API returns for auth/rate-limit/model problems.
+        // A JSON provider error; some gateways omit or mislabel Content-Type.
         state.chatFailuresLeft -= 1;
         const status = state.failStatus;
-        res.writeHead(status, { "content-type": "application/json" });
+        res.writeHead(status, options.failContentType === null ? {} : {
+          "content-type": options.failContentType ?? "application/json",
+        });
         res.end(JSON.stringify({ error: { message: state.failMessage, type: "invalid_request_error", code: "fixture_structured_error" } }));
         return;
       }
@@ -145,6 +146,7 @@ async function runScenario(name, { healthy, pvpMode, autostart, toggle, offAfter
     WAKEGUARD_TEST_AUTOSTART: autostart ? "1" : "0",
     WAKEGUARD_TEST_OFF_AFTER_MS: offAfterMs ? String(offAfterMs) : "",
     WAKEGUARD_TEST_TOGGLE: toggle ? "1" : "",
+    WAKEGUARD_TEST_IDLE_MS: name === "A-recover" ? String(parseIntervalArg(interval) + 100) : "0",
   };
   const child = spawn(
     process.execPath,
@@ -176,11 +178,15 @@ async function runScenario(name, { healthy, pvpMode, autostart, toggle, offAfter
 
   let stdout = "";
   let stderr = "";
+  let probesAtSuccess;
   child.stdout.on("data", (chunk) => {
     stdout += chunk;
   });
   child.stderr.on("data", (chunk) => {
     stderr += chunk;
+    if (probesAtSuccess === undefined && stderr.includes("WAKE_TEST idle-start")) {
+      probesAtSuccess = endpoint.state.probes;
+    }
   });
 
   if (restoreAfterChat) {
@@ -228,17 +234,16 @@ async function runScenario(name, { healthy, pvpMode, autostart, toggle, offAfter
   await record(`[${name}] stdout:\n${stdout.trim()}`);
 
   if (name === "A-recover") {
-    // One more interval of silence after the successful turn proves timer=0.
-    const before = endpoint.state.probes;
-    await new Promise((done) => setTimeout(done, 3000));
-    const extra = endpoint.state.probes - before;
-    await record(`[${name}] probes in 3s after success: ${extra}`);
-    assert.equal(extra, 0, "must not probe after a successful turn");
+    assert.notEqual(probesAtSuccess, undefined, "recovery must reach the live idle window");
+    assert.match(stderr, /WAKE_TEST idle-end/, "the CLI must survive a full idle interval");
+    assert.equal(summary.probes, probesAtSuccess, "must not probe after recovery while the CLI is alive");
   }
 
   endpoint.server.closeAllConnections();
   await new Promise((done) => endpoint.server.close(done));
+  assert.equal(endpoint.server.listening, false, "fixture listener must be closed");
   await rm(work, { recursive: true, force: true });
+  await record(`[${name}] cleanup: child closed, listener closed, temporary profile removed`);
   return summary;
 }
 
@@ -264,10 +269,8 @@ results.push(
   }),
 );
 
-// E: same structured-evidence rule, but the status is a 5xx and the body wording
-// says nothing recognisable. Built-in providers never report a failed status
-// through `after_provider_response`, so the `503: {...}` message is the only
-// evidence there is; the envelope alone must keep it a provider failure.
+// E: a JSON 5xx with no recognisable wording is still provider evidence.
+// Pi 1.6.1+ reports both its HTTP metadata and the error envelope.
 results.push(
   await runScenario("E-structured-503-json", {
     healthy: true,
@@ -283,6 +286,25 @@ results.push(
 results.push(
   await runScenario("F-bare-toggle", { healthy: true, pvpMode: true, autostart: false, toggle: true }),
 );
+
+// Newer Pi supplies status even when the Content-Type cannot identify JSON.
+// The body must still prevent unnecessary parking/probing in both paths.
+for (const [name, status, contentType] of [
+  ["G-json-503-text-plain", 503, "text/plain"],
+  ["H-json-401-no-content-type", 401, null],
+]) {
+  results.push(await runScenario(name, {
+    healthy: true,
+    pvpMode: true,
+    autostart: true,
+    endpointOptions: {
+      chatFailuresLeft: 1,
+      failStatus: status,
+      failContentType: contentType,
+      failMessage: "upstream connection reset",
+    },
+  }));
+}
 
 const loadedOff = results[0];
 assert.equal(loadedOff.probes, 0, "loading the extension must not send probe traffic");
@@ -348,6 +370,14 @@ assert.equal(toggled.probes, 1, `bare /wakeguard must probe exactly once while o
 assert.match(toggled.stderr, /WAKE_TEST toggle-on wakeguard: enabled; probing/);
 assert.match(toggled.stderr, /WAKE_TEST toggle-off .*wakeguard off \(toggled off\)/);
 assert.doesNotMatch(toggled.stderr, /provider unreachable; parking/, "a toggled-off watchdog must never park");
+
+for (const scenario of results.slice(6)) {
+  assert.equal(scenario.timedOut, false, `${scenario.scenario}: native retry must finish`);
+  assert.equal(scenario.code, 0, `${scenario.scenario}: native retry must succeed`);
+  assert.equal(scenario.chats, 2, `${scenario.scenario}: exactly one native retry`);
+  assert.match(scenario.stdout, /FIXTURE_OK/);
+  assert.equal(scenario.probes, 1, `${scenario.scenario}: JSON errors must not trigger extra probes`);
+}
 
 await record(`PASS real Pi CLI + real PVP: ${JSON.stringify(results.map((r) => ({ scenario: r.scenario, code: r.code, probes: r.probes, chats: r.chats })))}`);
 console.log("PASS real Pi CLI + real PVP");

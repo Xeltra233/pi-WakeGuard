@@ -1,5 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import pvpExtension from "../../../pi-unlimited-pvp/src/index.js";
+import pvpExtension from "pi-unlimited-pvp";
 import wakeGuardExtension from "../../src/index.js";
 
 type CommandHandler = (args: string, ctx: ExtensionCommandContext) => Promise<void>;
@@ -126,6 +127,16 @@ export default function wakeGuardHost(pi: ExtensionAPI): void {
         process.stderr.write("WAKE_TEST off-trigger\n");
         void run("wakeguard", "off");
       }, offAfter);
+    }
+  });
+
+  pi.on("turn_end", async (event) => {
+    const idleMs = Number(process.env.WAKEGUARD_TEST_IDLE_MS ?? "0");
+    if (idleMs > 0 && event.message.role === "assistant" && event.message.stopReason === "stop") {
+      // Keep the real CLI alive beyond one probe interval after recovery.
+      process.stderr.write("WAKE_TEST idle-start\n");
+      await delay(idleMs);
+      process.stderr.write("WAKE_TEST idle-end\n");
     }
   });
 }

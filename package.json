@@ -1,6 +1,6 @@
 {
   "name": "pi-wakeguard",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Pi extension: watchdog for the model API. Parks model requests during a provider/network outage and hands control back to native retry once a probe proves the endpoint is back.",
   "type": "module",
   "main": "src/index.ts",
@@ -25,14 +25,15 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "test": "node test/pi-cli-wakeguard.mjs"
+    "test": "npm run build && node --test test/probe.test.mjs && node test/pi-cli-wakeguard.mjs"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.3.0",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
     "@types/node": "^22.13.0",
+    "pi-unlimited-pvp": "https://codeload.github.com/Xeltra233/pi-unlimited-pvp/tar.gz/9dfdd58c5e9390354d8b3d760d23e406df0fc2e3",
     "typescript": "^5.7.3"
   },
   "license": "MIT"
